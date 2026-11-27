@@ -1,0 +1,14 @@
+{
+  "name": "studio-ai-media",
+  "version": "1.0.0",
+  "description": "Create camera-realistic videos and Nano-Banana-style images, then edit them into stories, animations and live-style clips.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "demo": "MOCK_AI=1 node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": { "node": ">=18" },
+  "license": "MIT"
+}

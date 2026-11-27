@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Studio — AI Video & Image</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="dot"></span> Studio</div>
+  <nav id="tabs">
+    <button data-tab="image" class="active">Image</button>
+    <button data-tab="video">Video</button>
+    <button data-tab="story">Story</button>
+    <button data-tab="editor">Editor</button>
+    <button data-tab="library">Library</button>
+  </nav>
+  <div class="right">
+    <span id="modePill" class="pill">…</span>
+    <button id="openSettings" class="ghost" title="Settings">⚙</button>
+  </div>
+</header>
+
+<main>
+  <!-- IMAGE -->
+  <section id="tab-image" class="tab active">
+    <div class="split">
+      <form id="imageForm" class="panel">
+        <h2>Create or edit images</h2>
+        <p class="hint">Describe the photo. Add reference images to edit them, combine them, or keep a character consistent.</p>
+        <label>Prompt<textarea name="prompt" rows="5" dir="auto" placeholder="A young woman laughing in a busy Jerusalem market at golden hour, holding fresh bread…" required></textarea></label>
+        <div class="refs">
+          <div class="row between"><span class="lbl">Reference / edit images</span><button type="button" class="small" data-pick="imageRefs" data-types="image,video" data-multi="1">+ Add</button></div>
+          <div id="imageRefs" class="chips"></div>
+        </div>
+        <div class="grid2">
+          <label>Style<select name="style" data-opts="imageStyles"></select></label>
+          <label>Aspect<select name="aspectRatio">
+            <option>1:1</option><option selected>9:16</option><option>16:9</option><option>4:5</option><option>3:4</option><option>4:3</option><option>2:3</option><option>3:2</option><option>21:9</option>
+          </select></label>
+          <label>Model<select name="quality"><option value="fast">Nano Banana (fast)</option><option value="pro">Nano Banana Pro (best)</option></select></label>
+          <label>Size (Pro)<select name="imageSize"><option>1K</option><option selected>2K</option><option>4K</option></select></label>
+          <label>Count<select name="count"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+        </div>
+        <button class="primary" type="submit">Generate image</button>
+      </form>
+      <div class="panel results"><h3>Results</h3><div id="imageResults" class="gallery"></div></div>
+    </div>
+  </section>
+
+  <!-- VIDEO -->
+  <section id="tab-video" class="tab">
+    <div class="split">
+      <form id="videoForm" class="panel">
+        <h2>Film a video</h2>
+        <p class="hint">Real-looking footage with sound, as if shot on a camera. Pick a start image to animate a photo, or an end image to control the last frame.</p>
+        <label>Prompt<textarea name="prompt" rows="5" dir="auto" placeholder="A street vendor pours fresh orange juice and smiles at the camera, people walking behind…" required></textarea></label>
+        <div class="grid2">
+          <label>Camera<select name="camera" data-opts="cameras"></select></label>
+          <label>Aspect<select name="aspectRatio"><option value="9:16">9:16 (story/reel)</option><option value="16:9">16:9 (landscape)</option></select></label>
+          <label>Duration<select name="duration"><option>4</option><option>6</option><option selected>8</option></select></label>
+          <label>Resolution<select name="resolution"><option>720p</option><option>1080p</option></select></label>
+          <label>Model<select name="speed"><option value="quality">Veo (best)</option><option value="fast">Veo Fast (cheaper)</option></select></label>
+        </div>
+        <div class="row gap">
+          <div class="slot"><span class="lbl">Start image</span><div id="videoStart" class="chips"></div><button type="button" class="small" data-pick="videoStart" data-types="image,video">Choose</button></div>
+          <div class="slot"><span class="lbl">End image</span><div id="videoEnd" class="chips"></div><button type="button" class="small" data-pick="videoEnd" data-types="image,video">Choose</button></div>
+        </div>
+        <label>Avoid (negative prompt)<input name="negativePrompt" placeholder="cartoon, blurry, distorted hands, watermark"></label>
+        <button class="primary" type="submit">Generate video</button>
+      </form>
+      <div class="panel results"><h3>Results</h3><div id="videoResults" class="gallery"></div></div>
+    </div>
+  </section>
+
+  <!-- STORY -->
+  <section id="tab-story" class="tab">
+    <div class="split">
+      <form id="storyForm" class="panel">
+        <h2>Story maker</h2>
+        <p class="hint">Write one idea. Studio writes the storyboard, creates consistent scenes, animates them and edits a finished story with captions, transitions and music.</p>
+        <label>Idea<textarea name="idea" rows="4" dir="auto" placeholder="A grandmother teaches her grandson to make maqluba for the first time" required></textarea></label>
+        <div class="grid2">
+          <label>Scenes<input name="scenes" type="number" min="2" max="12" value="5"></label>
+          <label>Seconds / scene<input name="sceneSeconds" type="number" min="1" max="10" step="0.5" value="3.5"></label>
+          <label>Format<select name="format" data-opts="formats"></select></label>
+          <label>Style<select name="style" data-opts="imageStyles" data-default="photoreal"></select></label>
+          <label>Look<select name="look" data-opts="looks" data-default="cinematic"></select></label>
+          <label>Transition<select name="transition" data-opts="transitions" data-default="fade"></select></label>
+          <label>Caption language<input name="language" placeholder="Arabic / English…"></label>
+          <label>Title (optional)<input name="title" dir="auto"></label>
+        </div>
+        <label class="check"><input type="checkbox" name="animate"> Animate every scene with Veo (real motion; slower & costs more)</label>
+        <div class="slot"><span class="lbl">Music</span><div id="storyMusic" class="chips"></div><button type="button" class="small" data-pick="storyMusic" data-types="audio">Choose</button></div>
+        <button class="primary" type="submit">Create story</button>
+      </form>
+      <div class="panel results"><h3>Stories</h3><div id="storyResults" class="gallery"></div></div>
+    </div>
+  </section>
+
+  <!-- EDITOR -->
+  <section id="tab-editor" class="tab">
+    <div class="panel">
+      <div class="row between wrap">
+        <h2>Editor</h2>
+        <div class="row gap">
+          <button class="small" id="addClips">+ Add clips</button>
+          <button class="small ghost" id="clearTimeline">Clear</button>
+          <button class="primary" id="renderBtn">Render video</button>
+        </div>
+      </div>
+      <div id="projectSettings" class="grid6">
+        <label>Format<select data-p="format" data-opts="formats"></select></label>
+        <label>Quality<select data-p="quality"><option value="1080">1080p</option><option value="720">720p (faster)</option></select></label>
+        <label>Look<select data-p="look" data-opts="looks"></select></label>
+        <label>Overlay<select data-p="badge"><option value="none">None</option><option value="rec">● REC camera</option><option value="live">LIVE broadcast</option></select></label>
+        <label>Transition length<input data-p="transitionDuration" type="number" min="0.1" max="2" step="0.1"></label>
+        <label>Title<input data-p="title" dir="auto" placeholder="Optional opening title"></label>
+        <label>Title animation<select data-p="titleAnim"><option>pop</option><option>fade</option><option>slide</option><option>typewriter</option></select></label>
+        <label>Music volume<input data-p="musicVolume" type="range" min="0" max="1.5" step="0.05"></label>
+        <label class="check"><input data-p="keepClipAudio" type="checkbox"> Keep clip sound</label>
+        <div class="slot"><span class="lbl">Music</span><div id="editorMusic" class="chips"></div><button type="button" class="small" data-pick="editorMusic" data-types="audio">Choose</button></div>
+      </div>
+      <div id="timeline" class="timeline"></div>
+      <p id="timelineInfo" class="hint"></p>
+    </div>
+    <div class="panel"><h3>Renders</h3><div id="editorResults" class="gallery"></div></div>
+  </section>
+
+  <!-- LIBRARY -->
+  <section id="tab-library" class="tab">
+    <div class="panel">
+      <div class="row between wrap">
+        <h2>Library</h2>
+        <div class="row gap">
+          <select id="libFilter"><option value="">All</option><option value="image">Images</option><option value="video">Videos</option><option value="audio">Audio</option></select>
+          <label class="button small">Upload<input id="uploadInput" type="file" multiple accept="image/*,video/*,audio/*" hidden></label>
+        </div>
+      </div>
+      <div id="dropzone" class="dropzone">Drop photos, videos or music here</div>
+      <div id="libraryGrid" class="gallery"></div>
+    </div>
+  </section>
+</main>
+
+<div id="jobs" class="jobs"></div>
+
+<dialog id="pickerDlg">
+  <form method="dialog" class="dlg">
+    <div class="row between"><h3>Choose from library</h3><label class="button small">Upload<input id="pickerUpload" type="file" multiple hidden></label></div>
+    <div id="pickerGrid" class="gallery small"></div>
+    <div class="row end gap"><button value="cancel" class="ghost">Cancel</button><button id="pickerOk" value="ok" class="primary">Use selected</button></div>
+  </form>
+</dialog>
+
+<dialog id="settingsDlg">
+  <form method="dialog" class="dlg">
+    <h3>Settings</h3>
+    <p class="hint">Studio uses Google's <b>Nano Banana</b> image models and <b>Veo</b> video models. Get a free API key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. The key stays on this server.</p>
+    <label>Google AI API key<input id="apiKeyInput" type="password" placeholder="AIza…" autocomplete="off"></label>
+    <label class="check"><input id="demoInput" type="checkbox"> Demo mode (placeholder AI output, no key needed — the editor still works for real)</label>
+    <div class="row end gap"><button value="cancel" class="ghost">Close</button><button id="saveSettings" value="ok" class="primary">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="viewDlg"><div class="dlg view"><div id="viewBody"></div><form method="dialog" class="row end"><button class="ghost">Close</button></form></div></dialog>
+
+<script src="/app.js" type="module"></script>
+</body>
+</html>
