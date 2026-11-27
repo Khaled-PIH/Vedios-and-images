@@ -16,6 +16,7 @@ try {
 } catch { /* no .env */ }
 
 const google = await import('./src/google.js');
+const local = await import('./src/local.js');
 const { IMAGE_STYLES, CAMERA_PRESETS, withStyle } = await import('./src/presets.js');
 const editor = await import('./src/editor.js');
 const mock = await import('./src/mock.js');
@@ -37,7 +38,12 @@ let settings = {};
 try { settings = JSON.parse(await fsp.readFile(SETTINGS_FILE, 'utf8')); } catch { /* empty */ }
 const saveLib = () => fsp.writeFile(LIB_FILE, JSON.stringify(library, null, 1));
 const apiKey = () => process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || settings.apiKey || '';
-const mockMode = () => process.env.MOCK_AI === '1' || (!apiKey() && settings.demo === true);
+// Engine: 'local' (your GPU, unlimited), 'google' (Nano Banana + Veo API) or 'demo' (placeholders).
+const engine = () => (process.env.MOCK_AI === '1' ? 'demo' : settings.engine || process.env.AI_ENGINE || (process.env.LOCAL_WORKER_URL ? 'local' : apiKey() ? 'google' : 'demo'));
+const mockMode = () => engine() === 'demo';
+const useLocal = () => engine() === 'local';
+const localCfg = () => ({ url: settings.workerUrl || process.env.LOCAL_WORKER_URL || 'http://localhost:8188', token: settings.workerToken || process.env.LOCAL_WORKER_TOKEN || '' });
+const ollama = () => ({ ollamaUrl: settings.ollamaUrl ?? process.env.OLLAMA_URL ?? '', ollamaModel: settings.ollamaModel || process.env.OLLAMA_MODEL || '' });
 const jobs = new Map();
 
 const id = () => crypto.randomBytes(6).toString('hex');
@@ -90,18 +96,19 @@ function newJob(kind, fn) {
 }
 
 function requireKey() {
-  if (!apiKey() && !mockMode()) throw Object.assign(new Error('No Google AI API key. Open Settings and paste your key from aistudio.google.com/apikey, or enable Demo mode.'), { status: 400 });
+  if (engine() === 'google' && !apiKey()) throw Object.assign(new Error('No Google AI API key. Open Settings and paste your key, or switch the engine to Local GPU (unlimited) or Demo.'), { status: 400 });
 }
 
 // ---------- generation ----------
-async function genImages({ prompt, style = 'photoreal', aspectRatio = '1:1', imageSize, quality = 'fast', refs = [], count = 1 }, update) {
+async function genImages(body, update) {
+  const { prompt, style = 'photoreal', aspectRatio = '1:1', imageSize, quality = 'fast', refs = [], count = 1 } = body;
   if (!prompt?.trim()) throw new Error('Write a prompt first.');
   const full = withStyle(prompt, refs.length && style === 'photoreal' ? 'none' : style, IMAGE_STYLES);
   const model = quality === 'pro' ? google.MODELS.imagePro : google.MODELS.image;
   const images = [];
-  for (const r of refs.slice(0, 14)) images.push(await itemImage(r));
+  for (const r of refs.slice(0, useLocal() ? 3 : 14)) images.push(await itemImage(r));
   const items = [];
-  const n = Math.max(1, Math.min(4, Number(count) || 1));
+  const n = Math.max(1, Math.min(16, Number(count) || 1));
   for (let i = 0; i < n; i++) {
     update(i / n, `Generating image ${i + 1}/${n}`);
     if (mockMode()) {
@@ -110,11 +117,13 @@ async function genImages({ prompt, style = 'photoreal', aspectRatio = '1:1', ima
       items.push(await addItem({ file, type: 'image', source: refs.length ? 'edit (demo)' : 'image (demo)', prompt, meta: { style, aspectRatio } }));
       continue;
     }
-    const res = await google.generateImage(apiKey(), { prompt: full, images, aspectRatio, imageSize, model });
+    const res = useLocal()
+      ? await local.generateImage(localCfg(), { prompt: full, images, aspectRatio, imageSize, negativePrompt: body.negativePrompt, seed: body.seed }, (p, m) => update((i + p) / n, `Image ${i + 1}/${n}: ${m || ''}`))
+      : await google.generateImage(apiKey(), { prompt: full, images, aspectRatio, imageSize, model });
     for (const img of res.images) {
       const file = path.join(MEDIA, `${id()}${EXT[img.mime] || '.png'}`);
       await fsp.writeFile(file, Buffer.from(img.base64, 'base64'));
-      items.push(await addItem({ file, type: 'image', source: refs.length ? 'edit' : 'image', prompt, meta: { style, aspectRatio, model, refs, note: res.text?.slice(0, 300) } }));
+      items.push(await addItem({ file, type: 'image', source: `${refs.length ? 'edit' : 'image'}${useLocal() ? ' (local)' : ''}`, prompt, meta: { style, aspectRatio, model: useLocal() ? 'local' : model, refs, note: res.text?.slice(0, 300) } }));
     }
   }
   return { items };
@@ -132,7 +141,19 @@ async function genVideo({ prompt, camera = 'handheld', aspectRatio = '9:16', res
   const model = speed === 'fast' ? google.MODELS.videoFast : google.MODELS.video;
   const image = startImage ? await itemImage(startImage) : undefined;
   const lastFrame = endImage ? await itemImage(endImage) : undefined;
+  if (useLocal()) {
+    update(0.02, 'Sending to your GPU…');
+    const buf = await local.generateVideo(localCfg(), {
+      prompt: full, negativePrompt: negativePrompt || 'cartoon, CGI, distorted faces, extra fingers, watermark, text, blurry, static frame',
+      aspectRatio, resolution: resolution === '1080p' ? '720p' : resolution, durationSeconds: duration, image, lastFrame,
+    }, (p, m) => update(0.02 + 0.95 * p, `GPU: ${m || ''}`));
+    const file = path.join(MEDIA, `${id()}.mp4`);
+    await fsp.writeFile(file, buf);
+    return { items: [await addItem({ file, type: 'video', source: `${image ? 'animate' : 'video'} (local)`, prompt, meta: { camera, aspectRatio, model: 'local', startImage } })] };
+  }
   update(0.05, 'Sending to Veo…');
+  duration = [4, 6, 8].reduce((a, b) => (Math.abs(b - duration) < Math.abs(a - duration) ? b : a), 8);
+  if (resolution === '480p') resolution = '720p';
   const op = await google.startVideo(apiKey(), {
     prompt: full, negativePrompt: negativePrompt || 'cartoon, CGI look, distorted faces, extra fingers, watermark, text artifacts',
     aspectRatio, resolution, durationSeconds: duration, image, lastFrame, model,
@@ -155,9 +176,11 @@ async function genVideo({ prompt, camera = 'handheld', aspectRatio = '9:16', res
 async function genStory(body, update) {
   const { idea, scenes = 5, style = 'photoreal', format = '9:16', animate = false, language, look = 'cinematic', music, sceneSeconds = 3.5, transition = 'fade', title } = body;
   if (!idea?.trim()) throw new Error('Describe your story idea.');
-  const n = Math.max(2, Math.min(12, Number(scenes) || 5));
+  const n = Math.max(2, Math.min(40, Number(scenes) || 5));
   update(0.03, 'Writing the storyboard…');
-  const plan = mockMode() ? mock.mockStory(idea, n) : await google.planStory(apiKey(), { idea, scenes: n, style: IMAGE_STYLES[style]?.text, language });
+  const plan = mockMode() ? mock.mockStory(idea, n)
+    : useLocal() ? await local.planStory({ idea, scenes: n, style: IMAGE_STYLES[style]?.text, language, ...ollama() })
+      : await google.planStory(apiKey(), { idea, scenes: n, style: IMAGE_STYLES[style]?.text, language });
   const list = (plan.scenes || []).slice(0, n);
   const clips = [];
   let prev = null;
@@ -172,7 +195,7 @@ async function genStory(body, update) {
     prev = item.id;
     if (animate) {
       update(0.08 + 0.6 * ((i + 0.5) / list.length), `Scene ${i + 1}/${list.length}: filming with Veo`);
-      const v = await genVideo({ prompt: sc.prompt, camera: 'cinematic', aspectRatio: format === '16:9' ? '16:9' : '9:16', startImage: item.id, duration: 4 }, () => {});
+      const v = await genVideo({ prompt: sc.prompt, camera: 'cinematic', aspectRatio: format === '16:9' ? '16:9' : '9:16', startImage: item.id, duration: useLocal() ? Math.max(2, Number(sceneSeconds) + 1) : 4 }, () => {});
       item = v.items[0];
     }
     clips.push({ media: item.id, type: item.type, duration: Number(sceneSeconds), motion: sc.motion || 'zoom-in', transition, caption: sc.caption || '', captionAnim: 'slide' });
@@ -239,6 +262,7 @@ async function serveFile(req, res, file) {
 const routes = {
   'GET /api/config': async () => ({
     hasKey: !!apiKey(), keyFromEnv: !!(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY), demo: mockMode(),
+    engine: engine(), workerUrl: localCfg().url, hasWorkerToken: !!localCfg().token, ollamaUrl: ollama().ollamaUrl,
     models: google.MODELS, imageStyles: Object.fromEntries(Object.entries(IMAGE_STYLES).map(([k, v]) => [k, v.label])),
     cameras: Object.fromEntries(Object.entries(CAMERA_PRESETS).map(([k, v]) => [k, v.label])),
     transitions: editor.TRANSITIONS, motions: editor.MOTIONS, looks: Object.keys(editor.LOOKS), formats: Object.keys(editor.FORMATS),
@@ -246,11 +270,16 @@ const routes = {
   'POST /api/settings': async (req) => {
     const b = await readJson(req);
     if (typeof b.apiKey === 'string') settings.apiKey = b.apiKey.trim();
-    if (typeof b.demo === 'boolean') settings.demo = b.demo;
+    for (const k of ['engine', 'workerUrl', 'workerToken', 'ollamaUrl', 'ollamaModel']) if (typeof b[k] === 'string') settings[k] = b[k].trim();
+    if (settings.engine && !['local', 'google', 'demo'].includes(settings.engine)) delete settings.engine;
     await fsp.writeFile(SETTINGS_FILE, JSON.stringify(settings), { mode: 0o600 });
     return { ok: true };
   },
   'GET /api/library': async () => library,
+  'GET /api/engine/health': async () => {
+    if (engine() !== 'local') return { engine: engine(), ok: engine() === 'demo' || !!apiKey() };
+    try { return { engine: 'local', ...(await local.health(localCfg())) }; } catch (e) { return { engine: 'local', ok: false, error: e.message }; }
+  },
   'POST /api/upload': async (req, url) => {
     const mime = (req.headers['content-type'] || '').split(';')[0];
     const name = url.searchParams.get('name') || 'upload';
@@ -312,5 +341,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`Studio running at http://localhost:${PORT}`);
-  console.log(apiKey() ? 'Google AI key loaded.' : mockMode() ? 'Demo mode (placeholder AI output).' : 'No API key yet - add it in Settings or set GEMINI_API_KEY.');
+  console.log({ local: `Engine: local GPU worker at ${localCfg().url} (unlimited)`, google: 'Engine: Google AI (Nano Banana + Veo)', demo: 'Engine: demo (placeholder AI output)' }[engine()]);
 });

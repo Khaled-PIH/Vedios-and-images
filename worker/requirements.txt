@@ -1,0 +1,12 @@
+# Install PyTorch with CUDA first if pip picks a CPU build: https://pytorch.org/get-started/locally/
+torch>=2.4
+diffusers>=0.36
+transformers>=4.51
+accelerate>=1.0
+sentencepiece
+protobuf
+pillow
+numpy
+imageio
+imageio-ffmpeg
+ftfy

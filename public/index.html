@@ -39,9 +39,9 @@
           <label>Aspect<select name="aspectRatio">
             <option>1:1</option><option selected>9:16</option><option>16:9</option><option>4:5</option><option>3:4</option><option>4:3</option><option>2:3</option><option>3:2</option><option>21:9</option>
           </select></label>
-          <label>Model<select name="quality"><option value="fast">Nano Banana (fast)</option><option value="pro">Nano Banana Pro (best)</option></select></label>
-          <label>Size (Pro)<select name="imageSize"><option>1K</option><option selected>2K</option><option>4K</option></select></label>
-          <label>Count<select name="count"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+          <label class="google-only">Model<select name="quality"><option value="fast">Nano Banana (fast)</option><option value="pro">Nano Banana Pro (best)</option></select></label>
+          <label>Size<select name="imageSize"><option>1K</option><option selected>2K</option><option>4K</option></select></label>
+          <label>Count<select name="count"><option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option><option>12</option><option>16</option></select></label>
         </div>
         <button class="primary" type="submit">Generate image</button>
       </form>
@@ -59,9 +59,9 @@
         <div class="grid2">
           <label>Camera<select name="camera" data-opts="cameras"></select></label>
           <label>Aspect<select name="aspectRatio"><option value="9:16">9:16 (story/reel)</option><option value="16:9">16:9 (landscape)</option></select></label>
-          <label>Duration<select name="duration"><option>4</option><option>6</option><option selected>8</option></select></label>
-          <label>Resolution<select name="resolution"><option>720p</option><option>1080p</option></select></label>
-          <label>Model<select name="speed"><option value="quality">Veo (best)</option><option value="fast">Veo Fast (cheaper)</option></select></label>
+          <label>Duration (s)<select name="duration"><option>2</option><option>3</option><option>4</option><option selected>5</option><option>6</option><option>8</option><option>10</option></select></label>
+          <label>Resolution<select name="resolution"><option>480p</option><option selected>720p</option><option>1080p</option></select></label>
+          <label class="google-only">Veo model<select name="speed"><option value="quality">Veo (best)</option><option value="fast">Veo Fast (cheaper)</option></select></label>
         </div>
         <div class="row gap">
           <div class="slot"><span class="lbl">Start image</span><div id="videoStart" class="chips"></div><button type="button" class="small" data-pick="videoStart" data-types="image,video">Choose</button></div>
@@ -82,8 +82,8 @@
         <p class="hint">Write one idea. Studio writes the storyboard, creates consistent scenes, animates them and edits a finished story with captions, transitions and music.</p>
         <label>Idea<textarea name="idea" rows="4" dir="auto" placeholder="A grandmother teaches her grandson to make maqluba for the first time" required></textarea></label>
         <div class="grid2">
-          <label>Scenes<input name="scenes" type="number" min="2" max="12" value="5"></label>
-          <label>Seconds / scene<input name="sceneSeconds" type="number" min="1" max="10" step="0.5" value="3.5"></label>
+          <label>Scenes<input name="scenes" type="number" min="2" max="40" value="5"></label>
+          <label>Seconds / scene<input name="sceneSeconds" type="number" min="1" max="30" step="0.5" value="3.5"></label>
           <label>Format<select name="format" data-opts="formats"></select></label>
           <label>Style<select name="style" data-opts="imageStyles" data-default="photoreal"></select></label>
           <label>Look<select name="look" data-opts="looks" data-default="cinematic"></select></label>
@@ -91,7 +91,7 @@
           <label>Caption language<input name="language" placeholder="Arabic / English…"></label>
           <label>Title (optional)<input name="title" dir="auto"></label>
         </div>
-        <label class="check"><input type="checkbox" name="animate"> Animate every scene with Veo (real motion; slower & costs more)</label>
+        <label class="check"><input type="checkbox" name="animate"> Animate every scene into real video (slower)</label>
         <div class="slot"><span class="lbl">Music</span><div id="storyMusic" class="chips"></div><button type="button" class="small" data-pick="storyMusic" data-types="audio">Choose</button></div>
         <button class="primary" type="submit">Create story</button>
       </form>
@@ -157,9 +157,22 @@
 <dialog id="settingsDlg">
   <form method="dialog" class="dlg">
     <h3>Settings</h3>
-    <p class="hint">Studio uses Google's <b>Nano Banana</b> image models and <b>Veo</b> video models. Get a free API key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. The key stays on this server.</p>
-    <label>Google AI API key<input id="apiKeyInput" type="password" placeholder="AIza…" autocomplete="off"></label>
-    <label class="check"><input id="demoInput" type="checkbox"> Demo mode (placeholder AI output, no key needed — the editor still works for real)</label>
+    <label>AI engine<select id="engineInput">
+      <option value="local">Local GPU — unlimited, free (open-source models on your GPU)</option>
+      <option value="google">Google AI — Nano Banana + Veo (API key, paid, quota limits)</option>
+      <option value="demo">Demo — placeholder output (editor works for real)</option>
+    </select></label>
+    <fieldset class="eng" data-eng="local">
+      <p class="hint">Run <code>worker/server.py</code> on a computer with an NVIDIA GPU (your PC or a rented cloud GPU). No limits: generate as much as your GPU can. See README → <i>Unlimited mode</i>.</p>
+      <label>Worker URL<input id="workerUrlInput" placeholder="http://localhost:8188"></label>
+      <label>Worker token (if you set WORKER_TOKEN)<input id="workerTokenInput" type="password" autocomplete="off"></label>
+      <label>Ollama URL for smarter story writing (optional)<input id="ollamaInput" placeholder="http://localhost:11434"></label>
+      <p id="engineStatus" class="hint"></p>
+    </fieldset>
+    <fieldset class="eng" data-eng="google">
+      <p class="hint">Get a key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. The key stays on this server.</p>
+      <label>Google AI API key<input id="apiKeyInput" type="password" placeholder="AIza…" autocomplete="off"></label>
+    </fieldset>
     <div class="row end gap"><button value="cancel" class="ghost">Close</button><button id="saveSettings" value="ok" class="primary">Save</button></div>
   </form>
 </dialog>

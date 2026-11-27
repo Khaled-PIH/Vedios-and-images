@@ -1,0 +1,29 @@
+# One command, everything local and unlimited (needs an NVIDIA GPU + nvidia-container-toolkit):
+#   docker compose up --build      then open http://localhost:3000
+services:
+  worker:
+    build: ./worker
+    environment:
+      - OFFLOAD=${OFFLOAD:-model}
+      - IMAGE_MODEL=${LOCAL_IMAGE_MODEL:-black-forest-labs/FLUX.1-schnell}
+      - EDIT_MODEL=${LOCAL_EDIT_MODEL:-Qwen/Qwen-Image-Edit-2509}
+      - VIDEO_MODEL=${LOCAL_VIDEO_MODEL:-Wan-AI/Wan2.2-TI2V-5B-Diffusers}
+      - HF_TOKEN=${HF_TOKEN:-}
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+  studio:
+    build: .
+    ports: ["3000:3000"]
+    environment:
+      - AI_ENGINE=local
+      - LOCAL_WORKER_URL=http://worker:8188
+    volumes:
+      - studio-data:/data
+    depends_on: [worker]
+volumes:
+  hf-cache:
+  studio-data:

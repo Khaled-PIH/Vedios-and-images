@@ -309,10 +309,13 @@ $('#renderBtn').addEventListener('click', (e) => {
 // ---------- settings ----------
 async function loadConfig() {
   config = await api('/api/config');
-  const pill = $('#modePill');
-  pill.textContent = config.hasKey ? 'Google AI connected' : config.demo ? 'Demo mode' : 'No API key';
-  pill.className = `pill ${config.hasKey ? 'ok' : 'warn'}`;
-  $('#demoInput').checked = config.demo;
+  document.body.className = `engine-${config.engine}`;
+  $('#engineInput').value = config.engine;
+  $('#workerUrlInput').value = config.workerUrl || '';
+  $('#workerTokenInput').placeholder = config.hasWorkerToken ? '•••••••• (saved)' : '';
+  $('#ollamaInput').value = config.ollamaUrl || '';
+  showEngineFields();
+  checkEngine();
   $('#apiKeyInput').placeholder = config.hasKey ? (config.keyFromEnv ? 'Set from server environment' : '•••••••• (saved)') : 'AIza…';
   $$('select[data-opts]').forEach((s) => {
     const src = config[s.dataset.opts];
@@ -322,12 +325,29 @@ async function loadConfig() {
     if (s.dataset.default && !s.value) s.value = s.dataset.default;
   });
 }
+async function checkEngine() {
+  const pill = $('#modePill');
+  const st = $('#engineStatus');
+  pill.textContent = { local: 'Local GPU · checking…', google: 'Google AI', demo: 'Demo mode' }[config.engine];
+  pill.className = 'pill';
+  const hres = await api('/api/engine/health').catch((e) => ({ ok: false, error: e.message }));
+  if (config.engine === 'local') {
+    pill.textContent = hres.ok ? `Local GPU · unlimited${hres.gpu ? ` · ${hres.gpu}` : ''}` : 'Local GPU · offline';
+    st.textContent = hres.ok ? `Connected: ${hres.gpu || hres.device}. Models: ${Object.values(hres.models || {}).join(', ')}` : `Not connected: ${hres.error}`;
+    st.className = `hint ${hres.ok ? 'ok' : 'bad'}`;
+  } else if (config.engine === 'google') pill.textContent = config.hasKey ? 'Google AI connected' : 'Google AI · no key';
+  pill.classList.add(hres.ok ? 'ok' : 'warn');
+}
+function showEngineFields() { $$('fieldset.eng').forEach((f) => (f.hidden = f.dataset.eng !== $('#engineInput').value)); }
+$('#engineInput').addEventListener('change', showEngineFields);
 $('#openSettings').addEventListener('click', () => $('#settingsDlg').showModal());
 $('#saveSettings').addEventListener('click', async () => {
-  const body = { demo: $('#demoInput').checked };
+  const body = { engine: $('#engineInput').value, workerUrl: $('#workerUrlInput').value, ollamaUrl: $('#ollamaInput').value };
+  if ($('#workerTokenInput').value.trim()) body.workerToken = $('#workerTokenInput').value.trim();
   if ($('#apiKeyInput').value.trim()) body.apiKey = $('#apiKeyInput').value.trim();
   await api('/api/settings', { method: 'POST', body });
   $('#apiKeyInput').value = '';
+  $('#workerTokenInput').value = '';
   await loadConfig();
 });
 
@@ -338,5 +358,6 @@ $('#videoForm [name=camera]').value = 'handheld';
 await refreshLibrary();
 syncProjectForm();
 renderTimeline();
-if (!config.hasKey && !config.demo) $('#settingsDlg').showModal();
+if (config.engine === 'google' && !config.hasKey) $('#settingsDlg').showModal();
+setInterval(checkEngine, 30000);
 if (location.hash) go(location.hash.slice(1));

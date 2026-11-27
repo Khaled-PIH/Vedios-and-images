@@ -1,6 +1,16 @@
 # Studio: AI video and image maker
 
-A self-hosted web app for:
+A self-hosted web app. It has **three AI engines** you can switch between in Settings:
+
+| Engine | Limits | Needs |
+|---|---|---|
+| **Local GPU** (default) | **None.** Generate as much as your GPU can, with no per-image cost | An NVIDIA GPU (your PC or a rented cloud GPU) running `worker/` |
+| Google AI | Paid per image/video, with daily quotas | A Google AI Studio API key |
+| Demo | None (placeholder output) | Nothing |
+
+The editor, story builder and library always run locally and are never limited.
+
+The app gives you:
 
 - **Images like Nano Banana.** Create photoreal or stylized images and **edit** them with words ("make it night", "put this product on a marble table", "same person, now at the beach"). It runs on Google's Nano Banana models (`gemini-2.5-flash-image`, and Nano Banana Pro `gemini-3-pro-image-preview`). You can add up to 14 reference images to merge them or keep a character consistent.
 - **Videos that look shot on a camera.** It uses Google **Veo 3.1**, which makes realistic footage with sound. Camera presets include handheld phone (live), vlog/selfie, live news, cinematic dolly, drone, action-cam POV, CCTV, tripod and 3D animation. You can animate a photo (start image), set the last frame (end image), or **continue a shot** from the last frame of a clip to build longer scenes.
@@ -16,19 +26,61 @@ A self-hosted web app for:
   - Opening title, background music with fade-out, MP4 export
 - **Library.** Upload your own photos, videos and music, and keep everything you generate in one place.
 
-## Run it
+## Unlimited mode (Local GPU engine)
+
+`worker/server.py` runs open-source models that you are allowed to use commercially (all Apache-2.0):
+
+| Task | Default model | Swap via env |
+|---|---|---|
+| Text → image | `black-forest-labs/FLUX.1-schnell` (fast, 4 steps) | `IMAGE_MODEL=Qwen/Qwen-Image` (better text in images) |
+| Image editing / reference images, like Nano Banana | `Qwen/Qwen-Image-Edit-2509` (1–3 input images) | `EDIT_MODEL` |
+| Text → video, image → video, first+last frame | `Wan-AI/Wan2.2-TI2V-5B-Diffusers` (720p, 24 fps, up to ~10 s per clip) | `VIDEO_MODEL` |
+| Story writing (optional) | Any [Ollama](https://ollama.com) model, e.g. `qwen2.5:7b` | `OLLAMA_URL`, `OLLAMA_MODEL` |
+
+Without Ollama, stories use a built-in shot planner. Write your idea as several sentences and each sentence becomes a scene.
+
+**Easiest: one command (Linux with an NVIDIA GPU and nvidia-container-toolkit)**
+```bash
+docker compose up --build          # open http://localhost:3000
+```
+
+**Or run the worker yourself**
+```bash
+cd worker
+pip install -r requirements.txt    # install a CUDA build of PyTorch first if needed
+python server.py                   # listens on :8188, downloads models on first use (~60 GB in total)
+```
+Then in Studio, open **Settings → Local GPU** and set the worker URL.
+
+**Hardware guide**
+
+| GPU VRAM | What works |
+|---|---|
+| 24 GB (RTX 3090/4090) | Images and video with `OFFLOAD=model` (default). For editing, use `OFFLOAD=sequential`, which is slower and needs 64 GB of system RAM |
+| 48 GB+ (RTX 6000 Ada, L40S, A6000, A100/H100) | Everything at good speed. Set `OFFLOAD=none` on 80 GB cards for maximum speed |
+| No GPU | Rent one by the hour on RunPod, Vast.ai, Lambda and similar. Run the worker there with `WORKER_TOKEN=some-secret`, then put its URL and token in Settings. You pay for GPU time only, with no per-image or per-video limits |
+
+Rough speeds on an RTX 4090: a FLUX-schnell image takes a few seconds, an edit takes about 1 minute, and a 5 s 720p video takes about 5–10 minutes. `resolution: 480p` or shorter clips are much faster. Jobs queue up, so you can submit as many as you like.
+
+Honest trade-offs compared with Google:
+- Today's open models are very good, but Veo 3 and Nano Banana Pro are still ahead on photorealism and prompt accuracy.
+- Wan video has **no generated sound**. Add music or your own audio in the Editor.
+
+Worker settings: `OFFLOAD` (none/model/sequential), `ONE_MODEL_AT_A_TIME` (1 = swap models to save VRAM), `VIDEO_STEPS` (default 40; lower is faster), `MAX_FRAMES` (default 241 = 10 s), `PRELOAD=t2i,video_t2v` (load at startup), `WORKER_TOKEN`, `HF_TOKEN`. To test the plumbing without a GPU: `WORKER_FAKE=1 python server.py`.
+
+## Run the Studio app
 
 Requirements: Node 18+ and ffmpeg (with libass, which is the default on most Linux distributions and in Homebrew).
 
 ```bash
-cp .env.example .env        # put GEMINI_API_KEY=... in it (or paste the key in Settings in the app)
+cp .env.example .env        # choose AI_ENGINE=local|google|demo (or change it later in Settings)
 npm start                   # open http://localhost:3000
 ```
 
 There are no npm dependencies to install.
 
-- **API key:** get one for free at <https://aistudio.google.com/apikey>. Veo and Nano Banana Pro need billing turned on for your Google AI project.
-- **No key yet?** Run `npm run demo`, or tick "Demo mode" in Settings. The AI steps return placeholder media, and the editor works for real.
+- **Google engine:** get a key at <https://aistudio.google.com/apikey>. Veo and Nano Banana Pro need billing turned on, and usage is limited by Google's quotas.
+- **Just looking?** Run `npm run demo`. The AI steps return placeholder media, and the editor works for real.
 - **Docker:** `docker build -t studio . && docker run -p 3000:3000 -e GEMINI_API_KEY=... -v studio-data:/data studio`
 
 ## Tips for real-camera results
@@ -42,7 +94,9 @@ There are no npm dependencies to install.
 
 ```
 server.js         HTTP server, jobs, library (no dependencies)
-src/google.js     Gemini API: Nano Banana images, Veo video, story planning
+src/google.js     Google engine: Nano Banana images, Veo video, story planning
+src/local.js      Local engine client + offline story planner
+worker/           GPU worker (Python, diffusers): FLUX / Qwen-Image-Edit / Wan 2.2
 src/presets.js    Photo styles and camera presets added to prompts
 src/editor.js     ffmpeg editing engine (timeline → MP4)
 src/mock.js       Placeholder generators for demo mode
