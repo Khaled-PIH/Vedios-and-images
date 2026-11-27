@@ -26,6 +26,29 @@ The app gives you:
   - Opening title, background music with fade-out, MP4 export
 - **Library.** Upload your own photos, videos and music, and keep everything you generate in one place.
 
+## No GPU? Run everything free on Kaggle or Colab
+
+Open **`notebooks/Studio_Free_GPU.ipynb`** on [Kaggle](https://www.kaggle.com/code) (*File → Import notebook*) or [Google Colab](https://colab.research.google.com) (*File → Upload notebook*):
+
+1. Turn on the GPU. On Kaggle: *Settings → Accelerator → GPU T4 x2* and *Internet → On* (this needs a one-time phone verification). On Colab: *Runtime → Change runtime type → T4 GPU*.
+2. Set a password in the first cell, then choose **Run all**.
+3. Open the link it prints, then log in with your password and any username.
+
+The notebook runs the whole app and the AI on the free GPU, then gives you a private link through a Cloudflare quick tunnel. Nothing needs to be installed on your computer. There is no API key and no per-image limit. The only limit is free GPU time: about 30 hours a week on Kaggle, and a few hours a day on Colab. Download your results before the session ends, or on Colab tick *Save to Google Drive*.
+
+The free T4 GPU uses lighter models (`PROFILE=free`):
+
+| | Model | Speed on a free T4 |
+|---|---|---|
+| Images | RealVisXL V5 (photoreal SDXL) | ~20–40 s |
+| Edit with a reference | SDXL image-to-image: redraws the picture following your prompt, keeping the layout | ~20 s |
+| Video 480p (text or photo → video) | Wan 2.1 1.3B / Wan 2.1 VACE 1.3B | ~5–15 min per 5 s |
+| Video 720p | Wan 2.2 TI2V 5B (Kaggle only: needs ~25 GB RAM) | ~30–60 min per clip |
+
+**About resolution:** 480p is what the free GPU makes quickly. The Editor still exports **1080p**, upscaling small clips with lanczos and sharpening. That makes them bigger and cleaner, but it can't add real detail. For faster or sharper 720p, use the 720p option on Kaggle, a rented GPU, or the Google engine.
+
+Rebuild the notebook after changing the app: `python scripts/build_notebook.py`.
+
 ## Unlimited mode (Local GPU engine)
 
 `worker/server.py` runs open-source models that you are allowed to use commercially (all Apache-2.0):
@@ -80,6 +103,7 @@ npm start                   # open http://localhost:3000
 There are no npm dependencies to install.
 
 - **Google engine:** get a key at <https://aistudio.google.com/apikey>. Veo and Nano Banana Pro need billing turned on, and usage is limited by Google's quotas.
+- **Password:** set `STUDIO_PASSWORD` whenever Studio can be reached from the internet.
 - **Just looking?** Run `npm run demo`. The AI steps return placeholder media, and the editor works for real.
 - **Docker:** `docker build -t studio . && docker run -p 3000:3000 -e GEMINI_API_KEY=... -v studio-data:/data studio`
 
@@ -96,7 +120,8 @@ There are no npm dependencies to install.
 server.js         HTTP server, jobs, library (no dependencies)
 src/google.js     Google engine: Nano Banana images, Veo video, story planning
 src/local.js      Local engine client + offline story planner
-worker/           GPU worker (Python, diffusers): FLUX / Qwen-Image-Edit / Wan 2.2
+worker/           GPU worker (Python, diffusers): full and free model profiles
+notebooks/        Free-GPU notebook for Kaggle/Colab (built by scripts/build_notebook.py)
 src/presets.js    Photo styles and camera presets added to prompts
 src/editor.js     ffmpeg editing engine (timeline → MP4)
 src/mock.js       Placeholder generators for demo mode

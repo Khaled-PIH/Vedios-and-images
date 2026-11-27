@@ -102,13 +102,14 @@ export function buildAss(W, H, items) {
 
 // ---------- per-clip segment rendering ----------
 
-function fitFilter(W, H, fit) {
-  // Produces exactly W x H from any input.
+function fitFilter(W, H, fit, sharpen = '') {
+  // Produces exactly W x H from any input (high-quality lanczos scaling; optional sharpen for upscaled clips).
+  const sc = (mode) => `scale=${W}:${H}:force_original_aspect_ratio=${mode}:flags=lanczos`;
   if (fit === 'contain') {
-    return `split[fg0][bg0];[bg0]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},boxblur=20:2,eq=brightness=-0.08[bg];` +
-      `[fg0]scale=${W}:${H}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2`;
+    return `split[fg0][bg0];[bg0]${sc('increase')},crop=${W}:${H},boxblur=20:2,eq=brightness=-0.08[bg];` +
+      `[fg0]${sc('decrease')}${sharpen}[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2`;
   }
-  return `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
+  return `${sc('increase')},crop=${W}:${H}${sharpen}`;
 }
 
 function motionExpr(motion, N, W, H) {
@@ -165,7 +166,9 @@ async function renderSegment(clip, i, ctx) {
     dur = len / speed;
     args.push('-ss', String(start), '-t', String(len), '-i', clip.file);
     const rev = clip.reverse ? 'reverse,' : '';
-    const fitF = fitFilter(W, H, fit);
+    // Low-res clips (e.g. 480p AI video in a 1080p edit) get upscaled with lanczos + a light sharpen.
+    const small = info.height && Math.min(info.width, info.height) < Math.min(W, H) * 0.75;
+    const fitF = fitFilter(W, H, fit, small ? ',unsharp=5:5:0.7:5:5:0.0' : '');
     vf = `[0:v]${rev}setpts=(PTS-STARTPTS)/${speed},fps=${FPS}[vin];[vin]${fitF},trim=duration=${dur.toFixed(3)},setsar=1,format=yuv420p[v]`;
     if (info.hasAudio && keepClipAudio && clip.mute !== true) {
       let tempo = '';

@@ -29,6 +29,7 @@
       <form id="imageForm" class="panel">
         <h2>Create or edit images</h2>
         <p class="hint">Describe the photo. Add reference images to edit them, combine them, or keep a character consistent.</p>
+        <p id="editNote" class="hint" hidden>Free-GPU mode: a reference image is <b>redrawn</b> following your prompt (same layout, new look) rather than precisely edited. One reference at a time.</p>
         <label>Prompt<textarea name="prompt" rows="5" dir="auto" placeholder="A young woman laughing in a busy Jerusalem market at golden hour, holding fresh bread…" required></textarea></label>
         <div class="refs">
           <div class="row between"><span class="lbl">Reference / edit images</span><button type="button" class="small" data-pick="imageRefs" data-types="image,video" data-multi="1">+ Add</button></div>

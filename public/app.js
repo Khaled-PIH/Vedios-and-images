@@ -335,6 +335,7 @@ async function checkEngine() {
     pill.textContent = hres.ok ? `Local GPU · unlimited${hres.gpu ? ` · ${hres.gpu}` : ''}` : 'Local GPU · offline';
     st.textContent = hres.ok ? `Connected: ${hres.gpu || hres.device}. Models: ${Object.values(hres.models || {}).join(', ')}` : `Not connected: ${hres.error}`;
     st.className = `hint ${hres.ok ? 'ok' : 'bad'}`;
+    $('#editNote').hidden = hres.capabilities?.editMode !== 'img2img';
   } else if (config.engine === 'google') pill.textContent = config.hasKey ? 'Google AI connected' : 'Google AI · no key';
   pill.classList.add(hres.ok ? 'ok' : 'warn');
 }

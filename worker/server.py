@@ -1,16 +1,18 @@
 """
-Studio local AI worker - unlimited image & video generation on your own GPU.
+Studio local AI worker - unlimited image & video generation on a GPU you control.
+No API, no quotas, no per-image cost. Open-source models, chosen by PROFILE:
 
-Open-source models (no API, no quotas, no per-image cost):
-  * Text-to-image : FLUX.1-schnell (Apache-2.0)            IMAGE_MODEL
-                    or Qwen/Qwen-Image (Apache-2.0)
-  * Image editing : Qwen-Image-Edit-2509 (Apache-2.0)      EDIT_MODEL
-                    multi-image editing like Nano Banana (1-3 reference images)
-  * Video         : Wan2.2-TI2V-5B (Apache-2.0)            VIDEO_MODEL
-                    text-to-video and image-to-video, 720p 24fps
+PROFILE=full  (24 GB+ GPU)
+  * Text-to-image : FLUX.1-schnell                 * Editing (like Nano Banana): Qwen-Image-Edit-2509
+  * Video         : Wan2.2-TI2V-5B, 480p or 720p @ 24 fps, text or image to video
+PROFILE=free  (free Colab / Kaggle T4, 16 GB)
+  * Text-to-image : RealVisXL V5 (photoreal SDXL)  * Editing: SDXL image-to-image (1 reference)
+  * Video 480p    : Wan2.1-T2V-1.3B / Wan2.1-VACE-1.3B (photo -> video) @ 16 fps
+  * Video 720p    : Wan2.2-TI2V-5B (slow on a T4; needs ~25 GB system RAM, e.g. Kaggle)
 
 Run:  pip install -r requirements.txt && python server.py
 API:  GET /health  ·  POST /jobs {kind:"image"|"video", ...}  ·  GET /jobs/<id>
+Override any model with IMAGE_MODEL, EDIT_MODEL, VIDEO_MODEL_SD, VIDEO_I2V_SD, VIDEO_MODEL_HD.
 Set WORKER_TOKEN to require "Authorization: Bearer <token>" (do this if the port is public).
 Set WORKER_FAKE=1 to test the plumbing without a GPU (returns solid-colour placeholders).
 """
@@ -31,16 +33,34 @@ PORT = int(os.environ.get("WORKER_PORT", "8188"))
 HOST = os.environ.get("WORKER_HOST", "0.0.0.0")
 TOKEN = os.environ.get("WORKER_TOKEN", "")
 FAKE = os.environ.get("WORKER_FAKE") == "1"
-IMAGE_MODEL = os.environ.get("IMAGE_MODEL", "black-forest-labs/FLUX.1-schnell")
-EDIT_MODEL = os.environ.get("EDIT_MODEL", "Qwen/Qwen-Image-Edit-2509")
-VIDEO_MODEL = os.environ.get("VIDEO_MODEL", "Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+
+# PROFILE "full": big GPUs (24 GB+).  PROFILE "free": free cloud GPUs (Colab/Kaggle T4, 16 GB).
+PROFILE = os.environ.get("PROFILE", "full")
+_DEFAULTS = {
+    "full": dict(IMAGE_MODEL="black-forest-labs/FLUX.1-schnell", EDIT_MODEL="Qwen/Qwen-Image-Edit-2509",
+                 VIDEO_MODEL_SD="Wan-AI/Wan2.2-TI2V-5B-Diffusers", VIDEO_I2V_SD="Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+                 VIDEO_MODEL_HD="Wan-AI/Wan2.2-TI2V-5B-Diffusers", OFFLOAD="model", VIDEO_STEPS="40"),
+    "free": dict(IMAGE_MODEL="SG161222/RealVisXL_V5.0", EDIT_MODEL="img2img",
+                 VIDEO_MODEL_SD="Wan-AI/Wan2.1-T2V-1.3B-Diffusers", VIDEO_I2V_SD="Wan-AI/Wan2.1-VACE-1.3B-diffusers",
+                 VIDEO_MODEL_HD="Wan-AI/Wan2.2-TI2V-5B-Diffusers", OFFLOAD="model", VIDEO_STEPS="30"),
+}[PROFILE if PROFILE in ("full", "free") else "full"]
+
+
+def cfg(name):
+    return os.environ.get(name) or _DEFAULTS[name]
+
+
+IMAGE_MODEL = cfg("IMAGE_MODEL")          # FLUX / Qwen-Image / any SDXL checkpoint
+EDIT_MODEL = cfg("EDIT_MODEL")            # Qwen-Image-Edit(-2509), or "img2img" to reuse IMAGE_MODEL
+VIDEO_MODEL_SD = cfg("VIDEO_MODEL_SD")    # 480p text-to-video
+VIDEO_I2V_SD = cfg("VIDEO_I2V_SD")        # 480p image-to-video (Wan2.2-TI2V or Wan2.1-VACE)
+VIDEO_MODEL_HD = cfg("VIDEO_MODEL_HD")    # 720p text/image-to-video
 # OFFLOAD: "none" (fastest, needs lots of VRAM), "model" (moderate VRAM), "sequential" (lowest VRAM, slow)
-OFFLOAD = os.environ.get("OFFLOAD", "model")
+OFFLOAD = cfg("OFFLOAD")
 # Keep only one pipeline in GPU memory at a time (recommended below 48 GB VRAM).
 ONE_AT_A_TIME = os.environ.get("ONE_MODEL_AT_A_TIME", "1") == "1"
-VIDEO_STEPS = int(os.environ.get("VIDEO_STEPS", "40"))
-VIDEO_FPS = 24
-MAX_FRAMES = int(os.environ.get("MAX_FRAMES", "241"))  # ~10 s at 24 fps
+VIDEO_STEPS = int(cfg("VIDEO_STEPS"))
+MAX_SECONDS = float(os.environ.get("MAX_SECONDS", "10"))
 
 jobs = {}
 work_q = queue.Queue()
@@ -60,25 +80,41 @@ def device():
 
 
 def dtype():
-    return torch.bfloat16 if device() == "cuda" else torch.float32
+    if device() == "cuda":
+        # T4/V100/P100 have no real bfloat16 support: use float16 there.
+        return torch.bfloat16 if torch.cuda.get_device_capability(0)[0] >= 8 else torch.float16
+    return torch.float32
 
 
-def place(pipe):
+def is_wan22(model):
+    return "wan2.2" in model.lower()
+
+
+def video_fps(model):
+    return 24 if is_wan22(model) else 16
+
+
+def is_sdxl(model):
+    m = model.lower()
+    return not any(k in m for k in ("flux", "qwen"))
+
+
+def place(pipe, small=False):
     dev = device()
-    if dev == "cuda" and OFFLOAD == "model":
-        pipe.enable_model_cpu_offload()
-    elif dev == "cuda" and OFFLOAD == "sequential":
+    if dev == "cuda" and OFFLOAD == "sequential":
         pipe.enable_sequential_cpu_offload()
+    elif dev == "cuda" and OFFLOAD == "model" and not small:
+        pipe.enable_model_cpu_offload()
     else:
         pipe.to(dev)
     return pipe
 
 
-def free_others(keep):
+def free_others(*keep):
     if not ONE_AT_A_TIME:
         return
     for k in list(pipes):
-        if k != keep:
+        if k not in keep:
             log("unloading", k)
             del pipes[k]
     gc.collect()
@@ -86,36 +122,64 @@ def free_others(keep):
         torch.cuda.empty_cache()
 
 
-def get_pipe(kind):
-    """kind: t2i | edit | video_t2v | video_i2v"""
-    if kind in pipes:
-        return pipes[kind]
-    free_others(kind)
+def load_wan(cls, model):
     import diffusers as D
 
-    log("loading", kind)
+    vae = D.AutoencoderKLWan.from_pretrained(model, subfolder="vae", torch_dtype=torch.float32)
+    return place(cls.from_pretrained(model, vae=vae, torch_dtype=dtype()))
+
+
+def get_pipe(kind, model=None):
+    """kind: t2i | edit | t2v | i2v | vace   (video kinds take the model id)"""
+    key = f"{kind}:{model}" if model else kind
+    if key in pipes:
+        return pipes[key]
+    import diffusers as D
+
+    sdxl_edit = kind == "edit" and EDIT_MODEL == "img2img"
+    free_others(key, "t2i") if sdxl_edit else free_others(key)
+    log("loading", key)
     if kind == "t2i":
-        cls = D.QwenImagePipeline if "qwen" in IMAGE_MODEL.lower() else D.FluxPipeline if "flux.1" in IMAGE_MODEL.lower() else D.DiffusionPipeline
-        p = place(cls.from_pretrained(IMAGE_MODEL, torch_dtype=dtype()))
+        m = IMAGE_MODEL.lower()
+        if "qwen" in m:
+            p = place(D.QwenImagePipeline.from_pretrained(IMAGE_MODEL, torch_dtype=dtype()))
+        elif "flux" in m:
+            p = place(D.FluxPipeline.from_pretrained(IMAGE_MODEL, torch_dtype=dtype()))
+        else:  # SDXL family (RealVisXL, Juggernaut, SDXL base...)
+            kw = dict(torch_dtype=dtype())
+            if dtype() == torch.float16:
+                kw["vae"] = D.AutoencoderKL.from_pretrained("madebyollin/sdxl-vae-fp16-fix", torch_dtype=torch.float16)
+            p = D.StableDiffusionXLPipeline.from_pretrained(IMAGE_MODEL, **kw)
+            p.scheduler = D.DPMSolverMultistepScheduler.from_config(p.scheduler.config, use_karras_sigmas=True)
+            p = place(p, small=True)
     elif kind == "edit":
-        if "2509" in EDIT_MODEL or "plus" in EDIT_MODEL.lower():
-            cls = D.QwenImageEditPlusPipeline
-        elif "qwen" in EDIT_MODEL.lower():
-            cls = D.QwenImageEditPipeline
+        if sdxl_edit:
+            p = D.AutoPipelineForImage2Image.from_pipe(get_pipe("t2i"))
+        elif "2509" in EDIT_MODEL or "plus" in EDIT_MODEL.lower():
+            p = place(D.QwenImageEditPlusPipeline.from_pretrained(EDIT_MODEL, torch_dtype=dtype()))
         else:
-            cls = D.DiffusionPipeline
-        p = place(cls.from_pretrained(EDIT_MODEL, torch_dtype=dtype()))
-    elif kind == "video_t2v":
-        vae = D.AutoencoderKLWan.from_pretrained(VIDEO_MODEL, subfolder="vae", torch_dtype=torch.float32)
-        p = place(D.WanPipeline.from_pretrained(VIDEO_MODEL, vae=vae, torch_dtype=dtype()))
-    elif kind == "video_i2v":
-        vae = D.AutoencoderKLWan.from_pretrained(VIDEO_MODEL, subfolder="vae", torch_dtype=torch.float32)
-        p = place(D.WanImageToVideoPipeline.from_pretrained(VIDEO_MODEL, vae=vae, torch_dtype=dtype()))
+            p = place(D.QwenImageEditPipeline.from_pretrained(EDIT_MODEL, torch_dtype=dtype()))
+    elif kind == "t2v":
+        p = load_wan(D.WanPipeline, model)
+    elif kind == "i2v":
+        p = load_wan(D.WanImageToVideoPipeline, model)
+    elif kind == "vace":
+        p = load_wan(D.WanVACEPipeline, model)
     else:
         raise ValueError(kind)
-    pipes[kind] = p
-    log("loaded", kind)
+    pipes[key] = p
+    log("loaded", key)
     return p
+
+
+def capabilities():
+    return {
+        "profile": PROFILE,
+        "editMode": "img2img" if EDIT_MODEL == "img2img" else "instruct",
+        "maxRefs": 1 if EDIT_MODEL == "img2img" else 3,
+        "resolutions": ["480p", "720p"],
+        "maxSeconds": MAX_SECONDS,
+    }
 
 
 def decode_image(b64):
@@ -156,18 +220,32 @@ def gen(seed):
 
 
 # ---------------------------------------------------------------- tasks
+REAL_NEG = "cartoon, painting, illustration, 3d render, cgi, deformed, distorted face, extra fingers, bad hands, blurry, lowres, watermark, text"
+
+
 def run_image(job, req):
+    from PIL import Image
+
     prompt = req.get("prompt", "")
     refs = req.get("images") or []
     aspect = req.get("aspectRatio") or "1:1"
     if FAKE:
-        from PIL import Image
-
         w, h = size_for(aspect, 512 * 512, 16)
         time.sleep(0.5)
         return {"mime": "image/png", "base64": encode_png(Image.new("RGB", (w, h), (40, 90, 160))), "seed": 0}
     g, seed = gen(req.get("seed"))
-    if refs:
+    area = {"1K": 1024 * 1024, "2K": 1536 * 1536, "4K": 2048 * 2048}.get(req.get("imageSize"), 1024 * 1024)
+    if refs and EDIT_MODEL == "img2img":
+        # SDXL image-to-image: restyles/changes the reference while keeping its layout.
+        pipe = get_pipe("edit")
+        src = decode_image(refs[0]["base64"])
+        w, h = size_for(f"{src.width}:{src.height}", min(area, 1024 * 1024), 64)
+        steps = int(req.get("steps") or 30)
+        strength = float(req.get("strength") or 0.6)
+        image = pipe(prompt=prompt, negative_prompt=req.get("negativePrompt") or REAL_NEG, image=src.resize((w, h)),
+                     strength=strength, num_inference_steps=steps, guidance_scale=5.0, generator=g,
+                     callback_on_step_end=step_cb(job, int(steps * strength))).images[0]
+    elif refs:
         pipe = get_pipe("edit")
         imgs = [decode_image(r["base64"]) for r in refs[:3]]
         steps = int(req.get("steps") or 40)
@@ -179,30 +257,42 @@ def run_image(job, req):
         image = pipe(image=imgs if len(imgs) > 1 or "Plus" in type(pipe).__name__ else imgs[0], **kw).images[0]
     else:
         pipe = get_pipe("t2i")
-        is_schnell = "schnell" in IMAGE_MODEL.lower()
-        steps = int(req.get("steps") or (4 if is_schnell else 30))
-        area = {"1K": 1024 * 1024, "2K": 1536 * 1536, "4K": 2048 * 2048}.get(req.get("imageSize"), 1024 * 1024)
-        w, h = size_for(aspect, area, 16)
-        kw = dict(prompt=prompt, width=w, height=h, num_inference_steps=steps, generator=g,
-                  callback_on_step_end=step_cb(job, steps))
-        if "qwen" in IMAGE_MODEL.lower():
-            kw.update(negative_prompt=req.get("negativePrompt") or " ", true_cfg_scale=4.0)
-        elif is_schnell:
-            kw.update(guidance_scale=0.0, max_sequence_length=256)
+        m = IMAGE_MODEL.lower()
+        if is_sdxl(IMAGE_MODEL):
+            w, h = size_for(aspect, min(area, 1152 * 1152), 64)  # SDXL is trained around 1 MP
+            steps = int(req.get("steps") or 30)
+            kw = dict(negative_prompt=req.get("negativePrompt") or REAL_NEG, guidance_scale=5.0)
         else:
-            kw.update(guidance_scale=3.5)
-        image = pipe(**kw).images[0]
+            w, h = size_for(aspect, area, 16)
+            steps = int(req.get("steps") or (4 if "schnell" in m else 30))
+            if "qwen" in m:
+                kw = dict(negative_prompt=req.get("negativePrompt") or " ", true_cfg_scale=4.0)
+            elif "schnell" in m:
+                kw = dict(guidance_scale=0.0, max_sequence_length=256)
+            else:
+                kw = dict(guidance_scale=3.5)
+        image = pipe(prompt=prompt, width=w, height=h, num_inference_steps=steps, generator=g,
+                     callback_on_step_end=step_cb(job, steps), **kw).images[0]
     return {"mime": "image/png", "base64": encode_png(image), "seed": seed}
 
 
 def run_video(job, req):
+    from PIL import Image
+
     prompt = req.get("prompt", "")
     portrait = req.get("aspectRatio") == "9:16"
-    w, h = (704, 1280) if portrait else (1280, 704)
-    if req.get("resolution") == "480p":
+    hd = req.get("resolution") in ("720p", "1080p")
+    first = decode_image(req["image"]["base64"]) if req.get("image") else None
+    last = decode_image(req["lastFrame"]["base64"]) if req.get("lastFrame") else None
+    if hd:
+        model = VIDEO_MODEL_HD
+        w, h = (704, 1280) if portrait else (1280, 704)
+    else:
+        model = VIDEO_I2V_SD if (first or last) else VIDEO_MODEL_SD
         w, h = (480, 832) if portrait else (832, 480)
-    secs = float(req.get("durationSeconds") or 5)
-    frames = min(MAX_FRAMES, max(17, int(round(secs * VIDEO_FPS))))
+    fps = video_fps(model)
+    secs = min(MAX_SECONDS, float(req.get("durationSeconds") or 5))
+    frames = max(17, int(round(secs * fps)))
     frames = (frames - 1) // 4 * 4 + 1  # Wan needs 4k+1 frames
     if FAKE:
         import numpy as np
@@ -215,25 +305,32 @@ def run_video(job, req):
         kw = dict(prompt=prompt, negative_prompt=req.get("negativePrompt") or "", height=h, width=w,
                   num_frames=frames, num_inference_steps=steps, guidance_scale=5.0, generator=g,
                   callback_on_step_end=step_cb(job, steps))
-        if req.get("image"):
-            pipe = get_pipe("video_i2v")
-            img = decode_image(req["image"]["base64"]).resize((w, h))
-            if req.get("lastFrame"):
-                kw["last_image"] = decode_image(req["lastFrame"]["base64"]).resize((w, h))
-            out = pipe(image=img, **kw)
+        if (first or last) and "vace" in model.lower():
+            # VACE: give known frames, mask = white where the model should invent frames.
+            gray = Image.new("RGB", (w, h), (128, 128, 128))
+            video = [gray] * frames
+            mask = [Image.new("L", (w, h), 255)] * frames
+            if first:
+                video[0], mask[0] = first.resize((w, h)), Image.new("L", (w, h), 0)
+            if last:
+                video[-1], mask[-1] = last.resize((w, h)), Image.new("L", (w, h), 0)
+            out = get_pipe("vace", model)(video=video, mask=mask, **kw)
+        elif first or last:
+            if last:
+                kw["last_image"] = last.resize((w, h))
+            out = get_pipe("i2v", model)(image=(first or last).resize((w, h)), **kw)
         else:
-            pipe = get_pipe("video_t2v")
-            out = pipe(**kw)
+            out = get_pipe("t2v", model)(**kw)
         frames_list = out.frames[0]
     from diffusers.utils import export_to_video
 
     job["message"] = "Encoding"
     path = os.path.join(tempfile.gettempdir(), f"studio_{job['id']}.mp4")
-    export_to_video(frames_list, path, fps=VIDEO_FPS)
+    export_to_video(frames_list, path, fps=fps)
     with open(path, "rb") as f:
         data = base64.b64encode(f.read()).decode()
     os.remove(path)
-    return {"mime": "video/mp4", "base64": data, "frames": frames, "fps": VIDEO_FPS}
+    return {"mime": "video/mp4", "base64": data, "frames": frames, "fps": fps, "width": w, "height": h}
 
 
 def worker_loop():
@@ -256,7 +353,7 @@ def worker_loop():
             job["status"] = "error"
             msg = str(e)
             if "out of memory" in msg.lower():
-                msg += " - try OFFLOAD=sequential, a smaller resolution (480p) or a shorter clip."
+                msg += " - try 480p, a shorter clip, or OFFLOAD=sequential."
             job["error"] = msg
         finally:
             if device() == "cuda":
@@ -290,8 +387,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self._auth():
             return
         if self.path == "/health":
-            info = {"ok": True, "device": device(), "fake": FAKE, "queue": work_q.qsize(),
-                    "models": {"image": IMAGE_MODEL, "edit": EDIT_MODEL, "video": VIDEO_MODEL}, "loaded": list(pipes)}
+            info = {"ok": True, "device": device(), "fake": FAKE, "queue": work_q.qsize(), "capabilities": capabilities(),
+                    "models": {"image": IMAGE_MODEL, "edit": EDIT_MODEL, "video480": VIDEO_MODEL_SD,
+                               "video480_i2v": VIDEO_I2V_SD, "video720": VIDEO_MODEL_HD}, "loaded": list(pipes)}
             if not FAKE and device() == "cuda":
                 p = torch.cuda.get_device_properties(0)
                 info["gpu"] = f"{p.name} ({p.total_memory / 2**30:.0f} GB)"
@@ -331,13 +429,13 @@ def main():
 
         torch = _t
         torch.backends.cuda.matmul.allow_tf32 = True
-    log(f"Studio worker on http://{HOST}:{PORT}  device={device()}  offload={OFFLOAD}")
-    log(f"models: image={IMAGE_MODEL}  edit={EDIT_MODEL}  video={VIDEO_MODEL}")
+    log(f"Studio worker on http://{HOST}:{PORT}  profile={PROFILE}  device={device()}  offload={OFFLOAD}")
+    log(f"models: image={IMAGE_MODEL}  edit={EDIT_MODEL}  video480={VIDEO_MODEL_SD} / {VIDEO_I2V_SD}  video720={VIDEO_MODEL_HD}")
     if not FAKE and device() != "cuda":
         log("WARNING: no NVIDIA GPU found - generation will be extremely slow on CPU.")
     threading.Thread(target=worker_loop, daemon=True).start()
-    for k in [x for x in os.environ.get("PRELOAD", "").split(",") if x]:
-        get_pipe(k)
+    if os.environ.get("PRELOAD") == "t2i":
+        get_pipe("t2i")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
 
 

@@ -43,6 +43,9 @@ const engine = () => (process.env.MOCK_AI === '1' ? 'demo' : settings.engine || 
 const mockMode = () => engine() === 'demo';
 const useLocal = () => engine() === 'local';
 const localCfg = () => ({ url: settings.workerUrl || process.env.LOCAL_WORKER_URL || 'http://localhost:8188', token: settings.workerToken || process.env.LOCAL_WORKER_TOKEN || '' });
+async function localCaps() {
+  try { return (await local.health(localCfg())).capabilities || {}; } catch { return {}; }
+}
 const ollama = () => ({ ollamaUrl: settings.ollamaUrl ?? process.env.OLLAMA_URL ?? '', ollamaModel: settings.ollamaModel || process.env.OLLAMA_MODEL || '' });
 const jobs = new Map();
 
@@ -106,7 +109,8 @@ async function genImages(body, update) {
   const full = withStyle(prompt, refs.length && style === 'photoreal' ? 'none' : style, IMAGE_STYLES);
   const model = quality === 'pro' ? google.MODELS.imagePro : google.MODELS.image;
   const images = [];
-  for (const r of refs.slice(0, useLocal() ? 3 : 14)) images.push(await itemImage(r));
+  const maxRefs = useLocal() ? (await localCaps()).maxRefs || 3 : 14;
+  for (const r of refs.slice(0, maxRefs)) images.push(await itemImage(r));
   const items = [];
   const n = Math.max(1, Math.min(16, Number(count) || 1));
   for (let i = 0; i < n; i++) {
@@ -184,6 +188,9 @@ async function genStory(body, update) {
   const list = (plan.scenes || []).slice(0, n);
   const clips = [];
   let prev = null;
+  // Chain each scene from the previous one only when the engine can follow edit instructions
+  // (img2img would just copy the previous composition).
+  const chain = !useLocal() || (await localCaps()).editMode !== 'img2img';
   for (let i = 0; i < list.length; i++) {
     const sc = list[i];
     update(0.08 + 0.6 * (i / list.length), `Scene ${i + 1}/${list.length}: creating image`);
@@ -192,7 +199,7 @@ async function genStory(body, update) {
       : sc.prompt;
     const { items } = await genImages({ prompt, style, aspectRatio: format, refs: prev ? [prev] : [] }, () => {});
     let item = items[0];
-    prev = item.id;
+    if (chain) prev = item.id;
     if (animate) {
       update(0.08 + 0.6 * ((i + 0.5) / list.length), `Scene ${i + 1}/${list.length}: filming with Veo`);
       const v = await genVideo({ prompt: sc.prompt, camera: 'cinematic', aspectRatio: format === '16:9' ? '16:9' : '9:16', startImage: item.id, duration: useLocal() ? Math.max(2, Number(sceneSeconds) + 1) : 4 }, () => {});
@@ -304,7 +311,23 @@ const routes = {
   },
 };
 
+// Optional password (set STUDIO_PASSWORD) - important when Studio is reachable from the internet.
+const PASSWORD = process.env.STUDIO_PASSWORD || '';
+function authorized(req) {
+  if (!PASSWORD) return true;
+  const m = /^Basic\s+(.+)$/i.exec(req.headers.authorization || '');
+  if (!m) return false;
+  const pass = Buffer.from(m[1], 'base64').toString('utf8').split(':').slice(1).join(':');
+  const a = crypto.createHash('sha256').update(pass).digest();
+  const b = crypto.createHash('sha256').update(PASSWORD).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 const server = http.createServer(async (req, res) => {
+  if (!authorized(req)) {
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Studio", charset="UTF-8"', 'Content-Type': 'text/plain' });
+    return res.end('Password required (any username).');
+  }
   const url = new URL(req.url, 'http://localhost');
   try {
     const key = `${req.method} ${url.pathname}`;
